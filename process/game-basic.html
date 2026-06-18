@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeQuest — tout généré par code</title>
+<style>
+  :root { --bg:#11131c; --panel:#1b1f2e; --ink:#e8ecf6; --gold:#ffd23f; }
+  * { box-sizing: border-box; }
+  body {
+    margin:0; min-height:100vh; background:radial-gradient(circle at 50% 0%, #1c2030, #0a0c12);
+    color:var(--ink); font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:24px;
+  }
+  h1 { margin:0; font-size:20px; letter-spacing:1px; }
+  h1 small { color:#8b93a7; font-weight:normal; font-size:12px; display:block; margin-top:4px; }
+  #wrap { position:relative; }
+  canvas {
+    width:720px; height:480px; image-rendering:pixelated; image-rendering:crisp-edges;
+    background:#000; border-radius:8px; box-shadow:0 12px 40px rgba(0,0,0,.6); display:block;
+  }
+  .hint { color:#8b93a7; font-size:12px; text-align:center; line-height:1.7; }
+  .hint b { color:var(--ink); }
+  kbd { background:var(--panel); border:1px solid #333a52; border-bottom-width:2px; border-radius:4px;
+        padding:1px 6px; font-size:11px; color:var(--ink); }
+  .badge { color:var(--gold); }
+</style>
+</head>
+<body>
+  <h1>⚔️ CodeQuest <small>héros · ennemis · musique — <span class="badge">100% générés par code</span>, un seul fichier &lt; 20 Ko</small></h1>
+  <div id="wrap">
+    <canvas id="game" width="240" height="160"></canvas>
+  </div>
+  <div class="hint">
+    <b>Déplacement</b> <kbd>← ↑ → ↓</kbd> ou <kbd>W A S D</kbd> &nbsp;·&nbsp; <b>Rejouer</b> <kbd>R</kbd> &nbsp;·&nbsp; <b>Son</b> <kbd>M</kbd><br>
+    Ramasse les 6 gemmes 💎, évite les slimes 🟢. La musique démarre à la première touche.
+  </div>
+
+<script>
+"use strict";
+// ===========================================================================
+//  CodeQuest — démo "tout est procédural"
+//  - Sprites : grilles de caractères + palette, dessinées sur canvas
+//  - Musique : chiptune synthétisé dans un AudioBuffer (Web Audio), en boucle
+//  Aucune ressource externe. Le fichier EST le jeu.
+// ===========================================================================
+
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const W = cv.width, H = cv.height;       // 240 x 160 (résolution logique)
+
+// --------------------------------------------------------------------------
+//  Palette : un caractère -> une couleur (null = transparent)
+// --------------------------------------------------------------------------
+const PAL = {
+  '.': null,
+  'K': '#231e2d', 'h': '#96a0b9', 'H': '#69738c', 's': '#f0cda5', 'e': '#28283f',
+  'c': '#ebc350', 't': '#465fb4', 'T': '#2d4187', 'b': '#784b28', 'B': '#ebc350',
+  'p': '#37467a', 'o': '#5f3c23',
+  'O': '#2f7a38', 'g': '#5fd06a', 'G': '#3f9c4a', 'w': '#ffffff', 'k': '#202028',
+  'y': '#ffd23f', 'Y': '#caa11f', 'W': '#fff6c0',
+  'r': '#e0405a',
+};
+const rep = (c, n) => c.repeat(n);
+
+// --------------------------------------------------------------------------
+//  Le héros (16x16) — corps commun + 2 poses de jambes pour la marche
+// --------------------------------------------------------------------------
+const HBODY = [
+  rep('.',16),
+  rep('.',5)+rep('K',6)+rep('.',5),
+  rep('.',3)+'K'+rep('h',6)+rep('H',2)+'K'+rep('.',3),
+  rep('.',3)+'K'+rep('h',2)+rep('s',4)+rep('h',2)+'K'+rep('.',3),
+  rep('.',3)+'K'+'h'+'s'+'e'+rep('s',2)+'e'+'s'+'h'+'K'+rep('.',3),
+  rep('.',3)+'K'+'h'+rep('s',6)+'h'+'K'+rep('.',3),
+  rep('.',4)+'K'+rep('s',6)+'K'+rep('.',4),
+  rep('.',5)+'K'+rep('s',4)+'K'+rep('.',5),
+  rep('.',2)+'K'+'s'+rep('c',8)+'s'+'K'+rep('.',2),
+  rep('.',2)+'K'+'s'+rep('t',7)+'T'+'s'+'K'+rep('.',2),
+  rep('.',2)+'K'+rep('s',2)+rep('t',5)+'T'+rep('s',2)+'K'+rep('.',2),
+  rep('.',2)+'K'+rep('b',4)+rep('B',2)+rep('b',4)+'K'+rep('.',2),
+];
+const LEGS_STANCE = [
+  rep('.',2)+'K'+rep('p',4)+rep('.',2)+rep('p',4)+'K'+rep('.',2),
+  rep('.',2)+'K'+rep('p',4)+rep('.',2)+rep('p',4)+'K'+rep('.',2),
+  rep('.',2)+'K'+rep('o',4)+rep('.',2)+rep('o',4)+'K'+rep('.',2),
+  rep('.',3)+rep('K',4)+rep('.',2)+rep('K',4)+rep('.',3),
+];
+const LEGS_PASS = [
+  rep('.',2)+'K'+'.'+rep('p',8)+'.'+'K'+rep('.',2),
+  rep('.',2)+'K'+'.'+rep('p',8)+'.'+'K'+rep('.',2),
+  rep('.',2)+'K'+'.'+rep('o',8)+'.'+'K'+rep('.',2),
+  rep('.',3)+rep('K',8)+rep('.',5),
+];
+const HERO_STANCE = HBODY.concat(LEGS_STANCE);
+const HERO_PASS   = HBODY.concat(LEGS_PASS);
+
+// --------------------------------------------------------------------------
+//  Slime (12x9), gemme (8x8), cœur (8x6)
+// --------------------------------------------------------------------------
+const SLIME = [
+  rep('.',3)+rep('O',6)+rep('.',3),
+  rep('.',2)+'O'+rep('g',6)+'O'+rep('.',2),
+  '.'+'O'+rep('g',8)+'O'+'.',
+  'O'+rep('g',2)+'w'+rep('g',4)+'w'+rep('g',2)+'O',
+  'O'+rep('g',2)+'k'+rep('g',4)+'k'+rep('g',2)+'O',
+  'O'+rep('g',10)+'O',
+  '.'+'O'+rep('g',8)+'O'+'.',
+  rep('.',2)+'O'+rep('g',6)+'O'+rep('.',2),
+  rep('.',3)+'O'+rep('G',4)+'O'+rep('.',3),
+];
+const GEM = [
+  rep('.',3)+rep('y',2)+rep('.',3),
+  rep('.',2)+rep('y',4)+rep('.',2),
+  rep('.',1)+'y'+'W'+rep('y',4)+rep('.',1),
+  rep('y',8),
+  rep('Y',8),
+  rep('.',1)+rep('Y',6)+rep('.',1),
+  rep('.',2)+rep('Y',4)+rep('.',2),
+  rep('.',3)+rep('Y',2)+rep('.',3),
+];
+const HEART = [
+  '.'+rep('r',2)+rep('.',2)+rep('r',2)+'.',
+  rep('r',8),
+  rep('r',8),
+  '.'+rep('r',6)+'.',
+  rep('.',2)+rep('r',4)+rep('.',2),
+  rep('.',3)+rep('r',2)+rep('.',3),
+];
+
+// --------------------------------------------------------------------------
+//  Pré-rendu des sprites sur des petits canvas (dessin net + flip facile)
+// --------------------------------------------------------------------------
+function spriteCanvas(grid){
+  const h = grid.length, w = grid[0].length;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  for (let yy=0; yy<h; yy++){
+    const row = grid[yy];
+    for (let xx=0; xx<row.length; xx++){
+      const col = PAL[row[xx]];
+      if (!col) continue;
+      x.fillStyle = col; x.fillRect(xx, yy, 1, 1);
+    }
+  }
+  return c;
+}
+const SPR = {
+  stance: spriteCanvas(HERO_STANCE),
+  pass:   spriteCanvas(HERO_PASS),
+  slime:  spriteCanvas(SLIME),
+  gem:    spriteCanvas(GEM),
+  heart:  spriteCanvas(HEART),
+};
+
+function draw(spr, x, y, flip){
+  x = Math.floor(x); y = Math.floor(y);
+  if (flip){
+    ctx.save(); ctx.translate(x + spr.width, y); ctx.scale(-1, 1);
+    ctx.drawImage(spr, 0, 0); ctx.restore();
+  } else {
+    ctx.drawImage(spr, x, y);
+  }
+}
+
+// --------------------------------------------------------------------------
+//  Fond : herbe en damier + touffes (pré-rendu une fois)
+// --------------------------------------------------------------------------
+const bg = document.createElement('canvas'); bg.width = W; bg.height = H;
+(function makeBg(){
+  const x = bg.getContext('2d');
+  for (let ty=0; ty<H/16; ty++){
+    for (let tx=0; tx<W/16; tx++){
+      x.fillStyle = ((tx+ty)%2===0) ? '#3a7d44' : '#357a40';
+      x.fillRect(tx*16, ty*16, 16, 16);
+      // touffes plus sombres, positionnées de façon déterministe
+      x.fillStyle = '#2f6b3a';
+      for (let k=0; k<3; k++){
+        const px = tx*16 + ((tx*7 + ty*13 + k*5) % 14) + 1;
+        const py = ty*16 + ((tx*11 + ty*5 + k*9) % 14) + 1;
+        x.fillRect(px, py, 1, 1); x.fillRect(px+1, py, 1, 1);
+      }
+    }
+  }
+})();
+
+// ===========================================================================
+//  AUDIO — chiptune synthétisé dans un AudioBuffer (même principe qu'en Python)
+// ===========================================================================
+let actx = null, master = null, musicSrc = null, audioOn = true, audioStarted = false;
+
+function buildMusic(ac){
+  const sr = ac.sampleRate;
+  const BPM = 132, beat = 60/BPM, bar = 4*beat, bars = 4;
+  const len = Math.floor(bars*bar*sr);
+  const buf = ac.createBuffer(1, len, sr);
+  const d = buf.getChannelData(0);
+  const f = m => 440*Math.pow(2,(m-69)/12);
+
+  function pulse(start, midi, dur, duty, gain){
+    const n = Math.floor(dur*sr), a = Math.floor(0.002*sr), r = Math.floor(0.02*sr);
+    let ph = 0;
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      let env = 1; if (i<a) env=i/a; else if (i>n-r) env=Math.max(0,(n-i)/r);
+      ph += f(midi)/sr; const p = ph-Math.floor(ph);
+      d[idx] += (p<duty?1:-1)*env*gain;
+    }
+  }
+  function tri(start, midi, dur, gain){
+    const n = Math.floor(dur*sr), a = Math.floor(0.003*sr), r = Math.floor(0.015*sr);
+    let ph = 0;
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      let env = 1; if (i<a) env=i/a; else if (i>n-r) env=Math.max(0,(n-i)/r);
+      ph += f(midi)/sr; const p = ph-Math.floor(ph);
+      let v = 4*Math.abs(p-0.5)-1; v = Math.round(v*8)/8;   // triangle cranté
+      d[idx] += v*env*gain;
+    }
+  }
+  function arp(start, chord, dur, duty, gain){
+    const n = Math.floor(dur*sr), step = Math.floor(sr/48); let ph = 0;
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      const note = chord[Math.floor(i/step)%chord.length];
+      ph += f(note)/sr; const p = ph-Math.floor(ph);
+      d[idx] += (p<duty?1:-1)*gain;
+    }
+  }
+  function kick(start, gain){
+    const n = Math.floor(0.10*sr); let ph = 0;
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      const prog=i/n, fr=160*(1-prog)+50*prog; ph += fr/sr; const p=ph-Math.floor(ph);
+      d[idx] += (p<0.5?1:-1)*Math.exp(-prog*7)*gain;
+    }
+  }
+  function snare(start, gain){
+    const n = Math.floor(0.11*sr);
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      d[idx] += (Math.random()*2-1)*Math.exp(-i/n*10)*gain;
+    }
+  }
+  function hat(start, gain){
+    const n = Math.floor(0.025*sr);
+    for (let i=0;i<n;i++){ const idx=start+i; if(idx<0||idx>=len) break;
+      d[idx] += (Math.random()*2-1)*Math.exp(-i/n*16)*gain;
+    }
+  }
+
+  const PROG = ['C','G','Am','F'];
+  const TRI  = {C:[60,64,67], G:[55,59,62], Am:[57,60,64], F:[53,57,60]};
+  const BASS = {C:36, G:43, Am:45, F:41};
+  const MEL  = [
+    [76,79,84,79, 76,79,76,72],
+    [74,79,83,79, 74,71,74,67],
+    [72,76,81,76, 72,69,72,76],
+    [69,72,77,81, 77,72,69, 0],
+  ];
+  const S = t => Math.floor(t*sr);
+  for (let b=0;b<bars;b++){
+    const ch = PROG[b%4], st = S(b*bar);
+    arp(st, TRI[ch], bar, 0.5, 0.10);
+    for (let k=0;k<8;k++) tri(st+S(k*beat/2), (k%2===0)?BASS[ch]:BASS[ch]+12, (beat/2)*0.95, 0.28);
+    const line = MEL[b%4];
+    for (let k=0;k<8;k++) if (line[k]) pulse(st+S(k*beat/2), line[k], (beat/2)*0.9, 0.25, 0.22);
+    kick(st, 0.7); kick(st+S(2*beat), 0.6);
+    snare(st+S(beat), 0.30); snare(st+S(3*beat), 0.30);
+    for (let h=0;h<8;h++) hat(st+S(h*beat/2), 0.09);
+  }
+  // normalisation + saturation douce
+  let peak = 1e-6; for (let i=0;i<len;i++) peak = Math.max(peak, Math.abs(d[i]));
+  const g = 0.85/peak; for (let i=0;i<len;i++) d[i] = Math.tanh(d[i]*g*1.1);
+  return buf;
+}
+
+function startAudio(){
+  if (audioStarted) return; audioStarted = true;
+  actx = new (window.AudioContext||window.webkitAudioContext)();
+  master = actx.createGain(); master.gain.value = audioOn ? 0.5 : 0; master.connect(actx.destination);
+  const buf = buildMusic(actx);
+  musicSrc = actx.createBufferSource(); musicSrc.buffer = buf; musicSrc.loop = true;
+  musicSrc.connect(master); musicSrc.start();
+}
+function sfx(freqs, dur, type){
+  if (!actx || !audioOn) return;
+  freqs.forEach((fr, i) => {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'square'; o.frequency.value = fr;
+    const t0 = actx.currentTime + i*dur;
+    g.gain.setValueAtTime(0.25, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0+dur);
+    o.connect(g).connect(master); o.start(t0); o.stop(t0+dur);
+  });
+}
+const sCoin = () => sfx([880, 1320], 0.07, 'square');     // blip montant
+const sHit  = () => sfx([200, 120], 0.12, 'sawtooth');    // blip descendant
+const sWin  = () => sfx([523,659,784,1047], 0.12, 'square');
+const sLose = () => sfx([392,330,262,196], 0.16, 'square');
+
+// ===========================================================================
+//  ÉTAT DU JEU
+// ===========================================================================
+let state = 'title';        // title | play | win | over
+let player = null, coins = [], slimes = [], score = 0, lives = 3, msgTimer = 0;
+const keys = {};
+
+function rnd(a, b){ return a + Math.random()*(b-a); }
+function overlap(ax,ay,aw,ah, bx,by,bw,bh){
+  return ax < bx+bw && ax+aw > bx && ay < by+bh && ay+ah > by;
+}
+
+function initLevel(){
+  player = { x: W/2-8, y: H/2-8, w:16, h:16, spd:62, flip:false,
+             moving:false, animT:0, frame:0, invuln:0 };
+  score = 0; lives = 3;
+  // gemmes : 6 positions aléatoires, loin du centre
+  coins = [];
+  while (coins.length < 6){
+    const x = rnd(12, W-20), y = rnd(20, H-16);
+    if (Math.hypot(x-W/2, y-H/2) < 28) continue;
+    coins.push({ x, y, w:8, h:8, got:false });
+  }
+  // slimes : 3, en périphérie, vitesse douce
+  slimes = [];
+  for (let i=0;i<3;i++){
+    const edge = [ {x:16,y:16}, {x:W-28,y:16}, {x:W/2,y:H-20} ][i];
+    const a = rnd(0, Math.PI*2);
+    slimes.push({ x:edge.x, y:edge.y, w:12, h:9, vx:Math.cos(a)*26, vy:Math.sin(a)*26, t: rnd(0,6) });
+  }
+}
+
+// ===========================================================================
+//  BOUCLE DE JEU
+// ===========================================================================
+let last = 0;
+function loop(ts){
+  requestAnimationFrame(loop);                 // replanifie d'abord : une erreur ne gèle jamais le jeu
+  const dt = Math.min(0.05, (ts - last)/1000 || 0); last = ts;
+  if (state === 'play') update(dt);
+  render();
+}
+
+function update(dt){
+  // --- entrée joueur ---
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft']||keys['a']) dx -= 1;
+  if (keys['ArrowRight']||keys['d']) dx += 1;
+  if (keys['ArrowUp']||keys['w']) dy -= 1;
+  if (keys['ArrowDown']||keys['s']) dy += 1;
+  player.moving = (dx!==0 || dy!==0);
+  if (player.moving){
+    const l = Math.hypot(dx,dy); dx/=l; dy/=l;
+    player.x += dx*player.spd*dt; player.y += dy*player.spd*dt;
+    if (dx < 0) player.flip = true; else if (dx > 0) player.flip = false;
+    player.animT += dt;
+    if (player.animT > 0.16){ player.animT = 0; player.frame ^= 1; }
+  } else { player.frame = 0; }
+  // bornes de l'arène
+  player.x = Math.max(2, Math.min(W-18, player.x));
+  player.y = Math.max(2, Math.min(H-18, player.y));
+  if (player.invuln > 0) player.invuln -= dt;
+
+  // --- gemmes ---
+  for (const c of coins){
+    if (c.got) continue;
+    if (overlap(player.x+3, player.y+3, 10,12, c.x, c.y, c.w, c.h)){
+      c.got = true; score++; sCoin();
+      if (score === coins.length){ state = 'win'; msgTimer = 0; sWin(); }
+    }
+  }
+
+  // --- slimes ---
+  for (const sl of slimes){
+    sl.t += dt;
+    sl.x += sl.vx*dt; sl.y += sl.vy*dt;
+    if (sl.x < 4 || sl.x > W-sl.w-4){ sl.vx *= -1; sl.x = Math.max(4, Math.min(W-sl.w-4, sl.x)); }
+    if (sl.y < 14 || sl.y > H-sl.h-4){ sl.vy *= -1; sl.y = Math.max(14, Math.min(H-sl.h-4, sl.y)); }
+    // collision avec le héros (si non invulnérable)
+    if (player.invuln <= 0 && overlap(player.x+3, player.y+4, 10,11, sl.x+1, sl.y+1, sl.w-2, sl.h-2)){
+      lives--; player.invuln = 1.3; sHit();
+      // recul
+      const ang = Math.atan2((player.y)-(sl.y), (player.x)-(sl.x));
+      player.x += Math.cos(ang)*14; player.y += Math.sin(ang)*14;
+      if (lives <= 0){ lives = 0; state = 'over'; msgTimer = 0; sLose(); }
+    }
+  }
+}
+
+function render(){
+  ctx.drawImage(bg, 0, 0);
+
+  if (player){                                  // un niveau est chargé (play/win/over)
+    // gemmes (avec un petit scintillement)
+    const t = performance.now()/1000;
+    for (const c of coins){
+      if (c.got) continue;
+      const bob = Math.sin(t*3 + c.x) * 1;
+      draw(SPR.gem, c.x, c.y + bob, false);
+    }
+    // slimes (léger wobble vertical)
+    for (const sl of slimes){
+      const sq = Math.sin(sl.t*6) * 1;
+      draw(SPR.slime, sl.x, sl.y + sq, sl.vx < 0);
+    }
+    // héros (clignote si invulnérable)
+    if (state !== 'over'){
+      const blink = player.invuln > 0 && (Math.floor(player.invuln*12)%2===0);
+      if (!blink){
+        const spr = (player.moving && player.frame===1) ? SPR.pass : SPR.stance;
+        draw(spr, player.x, player.y, player.flip);
+      }
+    }
+    // HUD : vies (cœurs) + score (gemmes)
+    for (let i=0;i<lives;i++) draw(SPR.heart, 4 + i*10, 4, false);
+    ctx.fillStyle = '#fff6c0'; ctx.font = '8px ui-monospace, monospace'; ctx.textAlign = 'right';
+    ctx.fillText('GEMS ' + score + '/' + coins.length, W-4, 11);
+    ctx.textAlign = 'left';
+  }
+
+  // overlays
+  if (state === 'title') overlay('CODEQUEST', 'Une touche pour commencer', '#ffd23f');
+  else if (state === 'win') overlay('GAGNÉ !', 'R pour rejouer', '#7CFC9B');
+  else if (state === 'over') overlay('GAME OVER', 'R pour rejouer', '#e0405a');
+}
+
+function overlay(title, sub, color){
+  ctx.fillStyle = 'rgba(8,10,18,0.62)'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = color; ctx.font = 'bold 20px ui-monospace, monospace';
+  ctx.fillText(title, W/2, H/2 - 4);
+  ctx.fillStyle = '#cfd6e6'; ctx.font = '8px ui-monospace, monospace';
+  ctx.fillText(sub, W/2, H/2 + 14);
+  ctx.textAlign = 'left';
+}
+
+// ===========================================================================
+//  ENTRÉES
+// ===========================================================================
+addEventListener('keydown', (e) => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  keys[k] = true;
+  if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+  startAudio();
+  if (state === 'title'){ initLevel(); state = 'play'; }
+  if (k === 'r' && (state === 'win' || state === 'over')){ initLevel(); state = 'play'; }
+  if (k === 'm'){ audioOn = !audioOn; if (master) master.gain.value = audioOn ? 0.5 : 0; }
+});
+addEventListener('keyup', (e) => { const k = e.key.length===1 ? e.key.toLowerCase() : e.key; keys[k] = false; });
+cv.addEventListener('click', () => { startAudio(); if (state === 'title'){ initLevel(); state = 'play'; } });
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
